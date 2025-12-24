@@ -1,180 +1,224 @@
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
+#include <QVBoxLayout>
+#include <QToolBar>
+#include <QDebug>
 
-// VTK 基础与几何头文件
 #include <vtkOBJReader.h>
 #include <vtkPolyDataMapper.h>
-#include <vtkActor.h>
-#include <vtkProperty.h>
-#include <vtkNamedColors.h>
-#include <vtkCamera.h>
+#include <vtkGenericOpenGLRenderWindow.h>
+#include <vtkRenderWindowInteractor.h>
+#include <vtkCellPicker.h>
+#include <vtkSphereSource.h>
 #include <vtkPoints.h>
 #include <vtkCellArray.h>
 #include <vtkTriangle.h>
 #include <vtkPolyData.h>
-
-// 交互与显示头文件
-#include <QDebug>
 #include <vtkInteractorStyleTrackballCamera.h>
-#include <vtkRenderWindowInteractor.h>
-#include <vtkCellPicker.h>
-#include <vtkSphereSource.h>
+#include <vtkMapper.h>
+#include <vtkProperty.h>
 
-// --- 1. 自定义交互样式：实现手动选点并划分网格 ---
+// =================================================================
+// 自定义交互样式类
+// =================================================================
 class MouseInteractorStyle : public vtkInteractorStyleTrackballCamera {
 public:
     static MouseInteractorStyle* New();
     vtkTypeMacro(MouseInteractorStyle, vtkInteractorStyleTrackballCamera);
 
     MouseInteractorStyle() {
-        // 初始化存储新网格的数据
         NewMeshPoints = vtkSmartPointer<vtkPoints>::New();
         NewMeshCells = vtkSmartPointer<vtkCellArray>::New();
         NewMeshPolyData = vtkSmartPointer<vtkPolyData>::New();
-
         NewMeshPolyData->SetPoints(NewMeshPoints);
         NewMeshPolyData->SetPolys(NewMeshCells);
 
-        // 初始化渲染新网格的 Actor
+        MeshActor = vtkSmartPointer<vtkActor>::New();
         vtkNew<vtkPolyDataMapper> mapper;
         mapper->SetInputData(NewMeshPolyData);
 
+        // 设置相对偏移，使其永远在原始地形上方
+        mapper->SetRelativeCoincidentTopologyPolygonOffsetParameters(-1.0, -1.0);
         MeshActor->SetMapper(mapper);
-        MeshActor->GetProperty()->SetColor(0.2, 0.9, 0.2); // 绿色面
-        MeshActor->GetProperty()->SetOpacity(0.7);        // 半透明
-        MeshActor->GetProperty()->EdgeVisibilityOn();     // 显示边线
-        MeshActor->GetProperty()->SetEdgeColor(0, 0, 0);  // 黑色边线
-        MeshActor->GetProperty()->SetLineWidth(2.0);
+
+        auto prop = MeshActor->GetProperty();
+        prop->SetColor(0.2, 0.9, 0.2);
+        prop->SetOpacity(1.0);
+        prop->SetLineWidth(3.0);
+        prop->EdgeVisibilityOn();
+        prop->SetEdgeColor(0, 1, 0);
+
+        // --- 核心修复：解决顶点顺序造成的背面剔除问题 ---
+        prop->BackfaceCullingOff();  // 关闭背面剔除，使正反面都可见
+        prop->SetAmbient(0.3);       // 稍微增加环境光，确保反面也不至于全黑
+    }
+
+    virtual void OnChar() override {
+        char key = this->GetInteractor()->GetKeyCode();
+        if (key == 'w' || key == 'W') {
+            if (TargetProp) {
+                int mode = TargetProp->GetRepresentation();
+                if (mode == VTK_WIREFRAME) {
+                    TargetProp->SetRepresentationToSurface();
+                    TargetProp->EdgeVisibilityOff();
+                } else {
+                    TargetProp->SetRepresentationToWireframe();
+                }
+                this->GetInteractor()->GetRenderWindow()->Render();
+            }
+            return;
+        }
+        vtkInteractorStyleTrackballCamera::OnChar();
     }
 
     virtual void OnLeftButtonDown() override {
-        // 【关键修复 1】: 在拾取前关闭新面片的拾取功能，防止射线被自己生成的面阻挡
-        MeshActor->PickableOff();
-
+        if (!IsDrawingMode || !*IsDrawingMode) {
+            vtkInteractorStyleTrackballCamera::OnLeftButtonDown();
+            return;
+        }
         int* clickPos = this->GetInteractor()->GetEventPosition();
         vtkNew<vtkCellPicker> picker;
-        picker->SetTolerance(0.0005);
-
-        // 在当前渲染器中进行拾取
+        picker->SetTolerance(0.005);
+        MeshActor->PickableOff();
         if (picker->Pick(clickPos[0], clickPos[1], 0, this->GetCurrentRenderer())) {
             double* pos = picker->GetPickPosition();
+            vtkIdType pId = NewMeshPoints->InsertNextPoint(pos);
+            CurrentFaceIds.push_back(pId);
 
-            // A. 添加红色标记小点
+            // 添加标记点
             AddMarker(pos);
 
-            // B. 记录坐标点
-            vtkIdType pId = NewMeshPoints->InsertNextPoint(pos);
-            CurrentFacePoints.push_back(pId);
+            if (CurrentFaceIds.size() == 3) {
+                vtkNew<vtkTriangle> tri;
+                for(int i=0; i<3; ++i) tri->GetPointIds()->SetId(i, CurrentFaceIds[i]);
+                NewMeshCells->InsertNextCell(tri);
 
-            // C. 核心逻辑：每满 3 个点，生成一个面
-            if (CurrentFacePoints.size() == 3) {
-                vtkNew<vtkTriangle> triangle;
-                triangle->GetPointIds()->SetId(0, CurrentFacePoints[0]);
-                triangle->GetPointIds()->SetId(1, CurrentFacePoints[1]);
-                triangle->GetPointIds()->SetId(2, CurrentFacePoints[2]);
-
-                NewMeshCells->InsertNextCell(triangle);
-
-                // 【关键修复 2】: 强制更新数据连接并通知渲染管线
-                NewMeshPolyData->SetPolys(NewMeshCells);
+                NewMeshPoints->Modified();
+                NewMeshCells->Modified();
                 NewMeshPolyData->Modified();
 
-                // 清空计数，开始下一个三角形
-                CurrentFacePoints.clear();
-                qDebug() << "Successfully created a triangle face!";
+                // --- 核心修复：成面后清除红点 ---
+                ClearMarkers();
+                CurrentFaceIds.clear();
             }
-
-            // 刷新窗口
             this->GetInteractor()->GetRenderWindow()->Render();
         }
-
-        // 恢复新面片的拾取功能并转发事件给父类（维持旋转功能）
         MeshActor->PickableOn();
-        vtkInteractorStyleTrackballCamera::OnLeftButtonDown();
     }
 
-    // 绘制小红点标记
     void AddMarker(double p[3]) {
-        vtkNew<vtkSphereSource> sphere;
-        sphere->SetCenter(p);
-        sphere->SetRadius(0.02); // 保持你之前调整好的大小
-        sphere->SetThetaResolution(16);
-        sphere->SetPhiResolution(16);
+        vtkNew<vtkSphereSource> ss;
+        ss->SetCenter(p);
+        ss->SetRadius(0.012); // 稍微加大一点
+        vtkNew<vtkPolyDataMapper> m;
+        m->SetInputConnection(ss->GetOutputPort());
+        m->SetRelativeCoincidentTopologyPolygonOffsetParameters(-2.0, -2.0);
 
-        vtkNew<vtkPolyDataMapper> mapper;
-        mapper->SetInputConnection(sphere->GetOutputPort());
+        vtkNew<vtkActor> a;
+        a->SetMapper(m);
+        a->GetProperty()->SetColor(1, 0, 0); // 红色
+        a->PickableOff();
 
-        vtkNew<vtkActor> actor;
-        actor->SetMapper(mapper);
-        actor->GetProperty()->SetColor(1.0, 0.0, 0.0);
-        actor->PickableOff(); // 标记点也不应遮挡射线
-
-        this->GetCurrentRenderer()->AddActor(actor);
+        this->GetCurrentRenderer()->AddActor(a);
+        // 保存标记点引用
+        MarkerActors.push_back(a);
     }
 
-    // 将绿色网格 Actor 加入场景
-    void SetMeshActorToRenderer(vtkRenderer* ren) {
-        ren->AddActor(MeshActor);
+    // --- 核心修复：清除所有标记点 Actor ---
+    void ClearMarkers() {
+        for (auto& actor : MarkerActors) {
+            this->GetCurrentRenderer()->RemoveActor(actor);
+        }
+        MarkerActors.clear();
     }
+
+    void SetTargetProp(vtkProperty* p) { TargetProp = p; }
+    void SetDrawModePtr(bool* ptr) { IsDrawingMode = ptr; }
+    vtkActor* GetMeshActor() { return MeshActor; }
 
 private:
     vtkSmartPointer<vtkPoints> NewMeshPoints;
     vtkSmartPointer<vtkCellArray> NewMeshCells;
     vtkSmartPointer<vtkPolyData> NewMeshPolyData;
-    vtkNew<vtkActor> MeshActor;
-    std::vector<vtkIdType> CurrentFacePoints;
+    vtkSmartPointer<vtkActor> MeshActor;
+    vtkProperty* TargetProp = nullptr;
+    std::vector<vtkIdType> CurrentFaceIds;
+
+    // 记录当前未成面时的标记点
+    std::vector<vtkSmartPointer<vtkActor>> MarkerActors;
+    bool* IsDrawingMode = nullptr;
 };
 vtkStandardNewMacro(MouseInteractorStyle);
 
-// --- 2. MainWindow 构造与初始化 ---
-
+// =================================================================
+// MainWindow 实现部分
+// =================================================================
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWindow) {
     ui->setupUi(this);
 
-    // 1. 界面集成
+    vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
+
     vtkWidget = new QVTKOpenGLNativeWidget(this);
-    if (!ui->centralwidget->layout()) {
-        QVBoxLayout* layout = new QVBoxLayout(ui->centralwidget);
-        layout->addWidget(vtkWidget);
-    } else {
-        ui->centralwidget->layout()->addWidget(vtkWidget);
-    }
+    setCentralWidget(vtkWidget);
+    vtkNew<vtkGenericOpenGLRenderWindow> rw;
+    vtkWidget->setRenderWindow(rw);
+    renderer = vtkSmartPointer<vtkRenderer>::New();
+    rw->AddRenderer(renderer);
 
-    // 2. 初始化渲染环境
-    vtkNew<vtkGenericOpenGLRenderWindow> renderWindow;
-    vtkWidget->setRenderWindow(renderWindow);
-    vtkWidget->renderWindow()->AddRenderer(renderer);
-
-    // 3. 读取原始模型
     vtkNew<vtkOBJReader> reader;
-    reader->SetFileName("D:/download/obj/dixing-2/dixing-final.obj"); // 确保路径正确
+    reader->SetFileName("D:/download/obj/dixing-2/dixing-final.obj");
     reader->Update();
 
-    // 4. 原始模型 Actor 设置
     vtkNew<vtkPolyDataMapper> mapper;
     mapper->SetInputConnection(reader->GetOutputPort());
+    mapper->SetRelativeCoincidentTopologyPolygonOffsetParameters(1.0, 1.0);
+
     vtkNew<vtkActor> actor;
     actor->SetMapper(mapper);
-    actor->GetProperty()->SetRepresentationToWireframe(); // 开启线框模式方便观察
-    actor->GetProperty()->SetDiffuseColor(0.7, 0.7, 0.7);
-
+    actorProp = vtkSmartPointer<vtkProperty>::New();
+    actorProp->SetRepresentationToSurface();
+    actorProp->SetDiffuseColor(0.6, 0.6, 0.6);
+    actor->SetProperty(actorProp);
     renderer->AddActor(actor);
-    renderer->SetBackground(0.1, 0.2, 0.3); // 背景深蓝色
+
+    myInteractorStyle = MouseInteractorStyle::New();
+    myInteractorStyle->SetTargetProp(actorProp);
+    myInteractorStyle->SetDrawModePtr(&isDrawingMode);
+    renderer->AddActor(myInteractorStyle->GetMeshActor());
+    vtkWidget->renderWindow()->GetInteractor()->SetInteractorStyle(myInteractorStyle);
+
+    QToolBar* tb = addToolBar("Tools");
+    QAction* drawAct = tb->addAction("Draw Mode");
+    drawAct->setCheckable(true);
+    connect(drawAct, &QAction::toggled, this, &MainWindow::onDrawModeToggled);
+
+    QAction* hiddenLineAct = tb->addAction("Hidden Line Mode");
+    hiddenLineAct->setCheckable(true);
+    connect(hiddenLineAct, &QAction::toggled, this, &MainWindow::onHiddenLineToggled);
+
+    renderer->SetBackground(0.2, 0.2, 0.2);
     renderer->ResetCamera();
+}
 
-    // 5. 设置自定义交互样式
-    vtkRenderWindowInteractor* interactor = vtkWidget->renderWindow()->GetInteractor();
-    vtkNew<MouseInteractorStyle> myStyle;
-
-    // 关键：将用于实时显示新网格的 Actor 提前加入渲染器
-    myStyle->SetMeshActorToRenderer(renderer);
-
-    interactor->SetInteractorStyle(myStyle);
-    interactor->Initialize();
-
+// 保持你原有的消隐逻辑不动
+void MainWindow::onHiddenLineToggled(bool checked) {
+    if (checked) {
+        actorProp->SetRepresentationToSurface();
+        actorProp->EdgeVisibilityOn();
+        actorProp->SetEdgeColor(1, 1, 1);
+        actorProp->SetAmbient(0.2);
+    } else {
+        actorProp->EdgeVisibilityOff();
+        actorProp->SetRepresentationToSurface();
+    }
     vtkWidget->renderWindow()->Render();
 }
 
+void MainWindow::onDrawModeToggled(bool checked) {
+    isDrawingMode = checked;
+}
+
 MainWindow::~MainWindow() {
+    if (myInteractorStyle) myInteractorStyle->Delete();
     delete ui;
 }
