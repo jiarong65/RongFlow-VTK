@@ -1,0 +1,3 @@
+D:\soft\cmake\bin\cmake.exe -E rm -f CMakeFiles\vtkDemo1.dir/objects.a
+D:\soft\Qt6\Tools\mingw1310_64\bin\ar.exe qc CMakeFiles\vtkDemo1.dir/objects.a @CMakeFiles\vtkDemo1.dir\objects1.rsp
+D:\soft\Qt6\Tools\mingw1310_64\bin\g++.exe -O3 -DNDEBUG -Wl,--whole-archive CMakeFiles\vtkDemo1.dir/objects.a -Wl,--no-whole-archive -o vtkDemo1.exe -Wl,--out-implib,libvtkDemo1.dll.a -Wl,--major-image-version,0,--minor-image-version,0 @CMakeFiles\vtkDemo1.dir\linkLibs.rsp

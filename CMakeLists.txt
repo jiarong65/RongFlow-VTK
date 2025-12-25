@@ -1,58 +1,54 @@
-cmake_minimum_required(VERSION 3.10)
-
+cmake_minimum_required(VERSION 3.16)
 project(vtkDemo1 LANGUAGES CXX)
 
-# 指向你的 VTK 安装目录
-set(VTK_DIR "D:/env/VTK_Install/lib/cmake/vtk-9.5")
-
+# --- 1. 基础配置 ---
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
-
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(MSVC)
-    add_compile_options(/utf-8)
-endif()
+# 修复 AutoUic 在自定义目录结构下找不到 .ui 的问题
+set(CMAKE_AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/ui")
 
-# 1. 查找 Qt5
-find_package(Qt5 COMPONENTS Widgets OpenGL REQUIRED)
+# --- 2. 依赖查找 ---
+set(VTK_DIR "D:/env/VTK-Qt6/release/lib/cmake/vtk-9.5")
+find_package(Qt6 COMPONENTS Widgets OpenGL REQUIRED)
+find_package(VTK REQUIRED)
 
-# 2. 查找 VTK：补充了缺失的模块
-find_package(VTK REQUIRED COMPONENTS
-    CommonCore
-    CommonColor
-    GUISupportQt
-    FiltersModeling
-    RenderingCore
-    RenderingOpenGL2
-    RenderingFreeType   # <--- 修复 LNK2019 的关键：添加字体渲染模块
-    RenderingUI         # <--- 建议添加：处理窗口系统集成
-    InteractionStyle
-    InteractionWidgets  # <--- 建议添加：提供交互小部件支持
-    IOGeometry
-    FiltersSources
+# --- 3. 包含路径 (让代码中可以用 #include "IRenderer/IRenderer.h") ---
+include_directories(src)
+include_directories(${CMAKE_CURRENT_BINARY_DIR})
+
+# --- 4. 源文件列表 (严格对应你的文件树) ---
+set(SOURCES
+    # Core
+    src/Core/main.cpp
+    src/Core/mainwindow.cpp
+    src/Core/mainwindow.h
+    src/Core/RongineMeshEditor.cpp
+    src/Core/RongineMeshEditor.h
+
+    # Interface & Factory
+    src/IRenderer/IRenderer.h
+    src/IRenderer/RendererFactory.cpp
+    src/IRenderer/RendererFactory.h
+
+    # Platform Implementation
+    src/Platform/Vtk/VtkRendererImpl.cpp
+    src/Platform/Vtk/VtkRendererImpl.h
+
+    # UI
+    ui/mainwindow.ui
 )
 
-# 3. 添加源文件
-add_executable(vtkDemo1
-    main.cpp
-    mainwindow.cpp
-    mainwindow.h
-    mainwindow.ui
-)
+# --- 5. 构建可执行程序 ---
+add_executable(vtkDemo1 ${SOURCES})
 
-# 4. 链接库
 target_link_libraries(vtkDemo1 PRIVATE
-    Qt5::Widgets
-    Qt5::OpenGL
+    Qt6::Widgets
+    Qt6::OpenGL
     ${VTK_LIBRARIES}
 )
 
-# 5. 自动初始化 (VTK 9.x 的核心命令)
-# 这个宏会自动根据你链接的模块生成初始化代码，解决渲染器后端加载问题
-vtk_module_autoinit(
-    TARGETS vtkDemo1
-    MODULES ${VTK_LIBRARIES}
-)
+# 必须调用此宏以初始化 VTK 渲染后端
+vtk_module_autoinit(TARGETS vtkDemo1 MODULES ${VTK_LIBRARIES})

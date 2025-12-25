@@ -1,0 +1,5 @@
+D:/projects/qt5/vtkDemo1/build/Desktop_Qt_6_9_3_MSVC2022_64bit-Debug/CMakeFiles/vtkDemo1.dir
+D:/projects/qt5/vtkDemo1/build/Desktop_Qt_6_9_3_MSVC2022_64bit-Debug/CMakeFiles/edit_cache.dir
+D:/projects/qt5/vtkDemo1/build/Desktop_Qt_6_9_3_MSVC2022_64bit-Debug/CMakeFiles/rebuild_cache.dir
+D:/projects/qt5/vtkDemo1/build/Desktop_Qt_6_9_3_MSVC2022_64bit-Debug/CMakeFiles/vtkDemo1_autogen_timestamp_deps.dir
+D:/projects/qt5/vtkDemo1/build/Desktop_Qt_6_9_3_MSVC2022_64bit-Debug/CMakeFiles/vtkDemo1_autogen.dir
