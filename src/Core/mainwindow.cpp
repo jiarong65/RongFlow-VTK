@@ -18,7 +18,8 @@ MainWindow::MainWindow(QWidget *parent)
     m_Renderer = std::move(backend);
     m_MeshEditor = std::make_unique<RongineMeshEditor>(m_Renderer);
 
-    m_MeshEditor->OpenModel("D:/download/obj/dixing-2/dixing-final.obj");
+    //m_MeshEditor->OpenModel("D:/download/obj/AM_131_CITY_001_set_004/AM_131_CITY_001_set_004.obj");
+    m_MeshEditor->OpenModel("D:/download/obj/tmp/dixing-final.obj");
 }
 
 MainWindow::~MainWindow() { delete ui; }
